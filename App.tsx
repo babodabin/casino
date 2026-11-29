@@ -149,6 +149,8 @@ import {
   type BaccaratWinner,
 } from './src/baccarat';
 import { addAtRisk, interruptedRecord, readAtRisk, type AtRisk } from './src/interrupted';
+import { APP_VERSION, UPDATES } from './src/version';
+import { GUARDED_KEYS, SAVE_VERSION_KEY, migrateSave, prevKey, readGuarded, type Stored } from './src/savedata';
 import { commitCrapsBets, crapsCannotBet, crapsHardNumbers, crapsHardOdds, crapsLockedStake, crapsPlaceNumbers, crapsPlaceOdds, crapsSpotLabel, crapsTrueOdds, leaveCrapsTable, newCrapsTable, rollCrapsTable, rollDice, type CrapsHardNumber, type CrapsPlaceNumber, type CrapsResolution, type CrapsSpot, type CrapsTable, type CrapsWager } from './src/craps';
 import { createHwatuDeck, monthNames, type HwatuCard } from './src/hwatu';
 import { hwatuCardImages } from './src/hwatuimages';
@@ -499,6 +501,19 @@ const gameCategoryOf = (game: string) => gameCategories.find((category) => categ
 
 const europeanWheelOrder = [0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23, 10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26];
 
+/**
+ * 중요한 칸(`GUARDED_KEYS` — 코인 · 판수 · 기록 · 설정 · 즐겨찾기)은 이 함수로만 씁니다.
+ * 새로 쓰기 전에 **그 전 값**을 `<칸>.prev`에 남겨서, 칸이 깨지면 앱이 직전 본으로 되찾습니다(`src/savedata.ts`).
+ */
+const lastSaved = new Map<string, string>();
+function saveGuarded(key: string, value: string) {
+  const last = lastSaved.get(key);
+  if (last === value) return;
+  if (last !== undefined) AsyncStorage.setItem(prevKey(key), last).catch(() => {});
+  AsyncStorage.setItem(key, value).catch(() => {});
+  lastSaved.set(key, value);
+}
+
 const STORAGE_KEYS = {
   coins: 'world-casino.coins',
   difficulty: 'world-casino.difficulty',
@@ -735,35 +750,40 @@ function CasinoApp() {
   const toggleFavorite = (gameName: string) => {
     setFavorites((current) => {
       const next = current.includes(gameName) ? current.filter((name) => name !== gameName) : [...current, gameName];
-      AsyncStorage.setItem(STORAGE_KEYS.favorites, JSON.stringify(next)).catch(() => {});
+      saveGuarded(STORAGE_KEYS.favorites, JSON.stringify(next));
       return next;
     });
   };
   useEffect(() => {
-    // 저장값이 깨져 있어도 즐겨찾기 때문에 화면이 멈추면 안 됩니다.
-    AsyncStorage.getItem(STORAGE_KEYS.favorites).then((saved) => {
-      if (!saved) return;
-      try {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) setFavorites(parsed.filter((name) => typeof name === 'string'));
-      } catch {
-        AsyncStorage.removeItem(STORAGE_KEYS.favorites).catch(() => {});
-      }
-    }).catch(() => {});
-  }, []);
-
-  useEffect(() => {
-    Promise.all([
-      AsyncStorage.getItem(STORAGE_KEYS.coins),
-      AsyncStorage.getItem(STORAGE_KEYS.difficulty),
-      AsyncStorage.getItem(STORAGE_KEYS.records),
-      AsyncStorage.getItem(STORAGE_KEYS.testGrant),
-      AsyncStorage.getItem(STORAGE_KEYS.preferences),
-      AsyncStorage.getItem(STORAGE_KEYS.missionClaimed),
-      AsyncStorage.getItem(STORAGE_KEYS.totalPlays),
-      AsyncStorage.getItem(STORAGE_KEYS.lastGame),
-      AsyncStorage.getItem(STORAGE_KEYS.atRisk),
-    ]).then(([savedCoins, savedDifficulty, savedRecords, testGrant, savedPreferences, savedMissionDay, savedTotalPlays, savedLastGame, savedAtRisk]) => {
+    const keys = [...Object.values(STORAGE_KEYS), ...GUARDED_KEYS.map(prevKey), SAVE_VERSION_KEY];
+    AsyncStorage.multiGet(keys).then((pairs) => {
+      let stored: Stored = Object.fromEntries(pairs);
+      /**
+       * ★저장버전(2026-11-28). 옛 형식이면 새 형식으로 옮기고, 깨진 칸은 직전 본으로 되찾습니다.
+       * 옮기며 바뀐 칸은 바로 저장소에 씁니다.
+       */
+      const migration = migrateSave(stored);
+      for (const [key, value] of Object.entries(migration.changed)) if (value != null) AsyncStorage.setItem(key, value).catch(() => {});
+      stored = { ...stored, ...migration.changed };
+      const guarded = Object.fromEntries(GUARDED_KEYS.map((key) => {
+        const read = readGuarded(key, stored);
+        if (read.value != null) {
+          lastSaved.set(key, read.value);
+          if (read.recovered) AsyncStorage.setItem(key, read.value).catch(() => {});
+        }
+        return [key, read.value];
+      })) as Record<string, string | null>;
+      const savedCoins = guarded[STORAGE_KEYS.coins];
+      const savedRecords = guarded[STORAGE_KEYS.records];
+      const savedPreferences = guarded[STORAGE_KEYS.preferences];
+      const savedTotalPlays = guarded[STORAGE_KEYS.totalPlays];
+      const savedFavorites = guarded[STORAGE_KEYS.favorites];
+      const savedDifficulty = stored[STORAGE_KEYS.difficulty];
+      const testGrant = stored[STORAGE_KEYS.testGrant];
+      const savedMissionDay = stored[STORAGE_KEYS.missionClaimed];
+      const savedLastGame = stored[STORAGE_KEYS.lastGame];
+      const savedAtRisk = stored[STORAGE_KEYS.atRisk];
+      if (savedFavorites) setFavorites(JSON.parse(savedFavorites) as string[]);
       if (savedLastGame) setLastGame(savedLastGame as GameRecord['game']);
       if (savedMissionDay) setMissionClaimedDay(savedMissionDay);
       if (savedTotalPlays && Number.isFinite(Number(savedTotalPlays))) setTotalPlays(Math.max(0, Number(savedTotalPlays)));
@@ -779,14 +799,8 @@ function CasinoApp() {
       if (savedDifficulty) setDifficulty(savedDifficulty);
       // 저장된 기록이 깨져 있어도 앱이 시작되지 못하는 일은 없어야 합니다.
       let restoredRecords: GameRecord[] = [];
-      if (savedRecords) {
-        try {
-          const parsed = JSON.parse(savedRecords);
-          if (Array.isArray(parsed)) restoredRecords = parsed;
-        } catch {
-          AsyncStorage.removeItem(STORAGE_KEYS.records).catch(() => {});
-        }
-      }
+      // 깨진 기록은 위에서 직전 본으로 바뀌어 있습니다. 둘 다 깨졌으면 빈 기록으로 시작합니다.
+      if (savedRecords) restoredRecords = JSON.parse(savedRecords) as GameRecord[];
       /**
        * 끊긴 판. 돈을 걸어 둔 채로 화면이 다시 열렸으면 **패배로 적습니다**(2026-11-11에 정함).
        * 코인은 걸 때 이미 빠졌으므로 여기서는 기록만 만듭니다.
@@ -800,15 +814,11 @@ function CasinoApp() {
       if (restoredRecords.length) setRecords(restoredRecords);
       // 설정도 기록과 같은 이유로, 깨져 있으면 기본값으로 시작합니다.
       if (savedPreferences) {
-        try {
-          const parsed = JSON.parse(savedPreferences) as Partial<{ sound: boolean; vibration: boolean; gameSpeed: GameSpeed; accessibility: Partial<AccessibilityOptions> }>;
-          if (typeof parsed.sound === 'boolean') setSound(parsed.sound);
-          if (typeof parsed.vibration === 'boolean') setVibration(parsed.vibration);
-          if (parsed.gameSpeed && gameSpeedNames.includes(parsed.gameSpeed)) setGameSpeed(parsed.gameSpeed);
-          if (parsed.accessibility) setAccessibility({ ...DEFAULT_ACCESSIBILITY, ...parsed.accessibility });
-        } catch {
-          AsyncStorage.removeItem(STORAGE_KEYS.preferences).catch(() => {});
-        }
+        const parsed = JSON.parse(savedPreferences) as Partial<{ sound: boolean; vibration: boolean; gameSpeed: GameSpeed; accessibility: Partial<AccessibilityOptions> }>;
+        if (typeof parsed.sound === 'boolean') setSound(parsed.sound);
+        if (typeof parsed.vibration === 'boolean') setVibration(parsed.vibration);
+        if (parsed.gameSpeed && gameSpeedNames.includes(parsed.gameSpeed)) setGameSpeed(parsed.gameSpeed);
+        if (parsed.accessibility) setAccessibility({ ...DEFAULT_ACCESSIBILITY, ...parsed.accessibility });
       }
     })
       .catch(() => {})
@@ -820,12 +830,12 @@ function CasinoApp() {
   // (업데이터는 순수해야 하며, React가 두 번 호출하거나 결과를 버릴 수 있습니다.)
   useEffect(() => {
     if (!loaded) return;
-    AsyncStorage.setItem(STORAGE_KEYS.coins, String(coins)).catch(() => {});
+    saveGuarded(STORAGE_KEYS.coins, String(coins));
   }, [coins, loaded]);
 
   useEffect(() => {
     if (!loaded) return;
-    AsyncStorage.setItem(STORAGE_KEYS.preferences, JSON.stringify({ sound, vibration, gameSpeed, accessibility })).catch(() => {});
+    saveGuarded(STORAGE_KEYS.preferences, JSON.stringify({ sound, vibration, gameSpeed, accessibility }));
   }, [sound, vibration, gameSpeed, accessibility, loaded]);
 
   // 설정 스위치를 실제 소리·진동에 잇습니다. 이 줄이 없으면 스위치가 아무 일도 안 합니다.
@@ -833,7 +843,7 @@ function CasinoApp() {
 
   useEffect(() => {
     if (!loaded) return;
-    AsyncStorage.setItem(STORAGE_KEYS.totalPlays, String(totalPlays)).catch(() => {});
+    saveGuarded(STORAGE_KEYS.totalPlays, String(totalPlays));
   }, [totalPlays, loaded]);
 
   useEffect(() => {
@@ -852,6 +862,15 @@ function CasinoApp() {
     setMissionClaimedDay(missionDay);
     AsyncStorage.setItem(STORAGE_KEYS.missionClaimed, missionDay).catch(() => {});
   }, [loaded, missionClaimed, missionDone, missionDay]);
+
+  /**
+   * 오프라인 캐시(`public/sw.js`). 캐시 이름이 앱 버전을 따라가도록 주소에 버전을 붙여 등록합니다.
+   * ⚠️ 개발 서버에서는 등록하지 않습니다 — 개발 중 코드 파일은 이름이 안 바뀌어서 캐시가 옛 코드를 내줍니다.
+   */
+  useEffect(() => {
+    if (Platform.OS !== 'web' || __DEV__ || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.register('./sw.js?v=' + APP_VERSION).catch(() => {});
+  }, []);
 
   // 큰 글씨와 고대비는 화면 전체에 걸리는 설정이라 앱 루트에 한 번만 적용합니다.
   // (웹 빌드 전용. 네이티브에서는 아무 일도 하지 않습니다.)
@@ -929,7 +948,7 @@ function CasinoApp() {
   const exportBackup = () => {
     try {
       const savedAt = new Date().toISOString();
-      const payload = buildBackup({ coins, totalPlays, difficulty, records, preferences: { sound, vibration, gameSpeed, accessibility }, savedAt });
+      const payload = buildBackup({ coins, totalPlays, difficulty, records, preferences: { sound, vibration, gameSpeed, accessibility }, savedAt, favorites, lastGame: lastGame || undefined });
       if (Platform.OS !== 'web' || typeof document === 'undefined') { setBackupNote('이 기기에서는 파일로 내보낼 수 없습니다.'); return; }
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
@@ -978,6 +997,12 @@ function CasinoApp() {
     setDifficulty(data.difficulty);
     setRecords(data.records as GameRecord[]);
     clearAtRisk();
+    // 즐겨찾기 · 마지막 게임은 백업 2판부터 들어 있습니다. 옛 파일이면 지금 것을 그대로 둡니다.
+    if (data.favorites) {
+      setFavorites(data.favorites);
+      saveGuarded(STORAGE_KEYS.favorites, JSON.stringify(data.favorites));
+    }
+    if (data.lastGame) setLastGame(data.lastGame as GameRecord['game']);
     const preferences = data.preferences as Partial<{ sound: boolean; vibration: boolean; gameSpeed: GameSpeed; accessibility: Partial<AccessibilityOptions> }> | undefined;
     if (preferences) {
       if (typeof preferences.sound === 'boolean') setSound(preferences.sound);
@@ -992,7 +1017,7 @@ function CasinoApp() {
 
   useEffect(() => {
     if (!loaded) return;
-    AsyncStorage.setItem(STORAGE_KEYS.records, JSON.stringify(records)).catch(() => {});
+    saveGuarded(STORAGE_KEYS.records, JSON.stringify(records));
   }, [records, loaded]);
 
   const saveDifficulty = (value: string) => {
@@ -1766,6 +1791,23 @@ function renderTab(props: TabProps) {
  * 준비 화면에서 아래쪽을 보다가 게임에 들어갔다 나오면 맨 위로 튀는 것을 막습니다.
  */
 const scrollMemory = new Map<string, number>();
+/**
+ * 긴 화면을 **한 조각씩** 붙입니다. 한 프레임에 한 조각입니다.
+ *
+ * ⚠️ 마작 준비 화면은 설명 · 쉬운 역 · 용어 풀이가 한 화면이라, 한꺼번에 그리면 화면이 0.4~0.8초 굳었습니다
+ * (2026-11-27 출시 전 점검. 스크립트는 45ms뿐이고 나머지는 글자 배치였습니다).
+ * 위에서부터 차례로 **아래에 덧붙이기만** 하므로 이미 보이는 것이 밀려 흔들리지 않습니다.
+ */
+function useStagedMount(steps: number) {
+  const [stage, setStage] = useState(0);
+  useEffect(() => {
+    if (stage >= steps) return;
+    const id = requestAnimationFrame(() => setStage((value) => value + 1));
+    return () => cancelAnimationFrame(id);
+  }, [stage, steps]);
+  return stage;
+}
+
 function useScrollMemory(key: string) {
   const ref = useRef<ScrollView | null>(null);
   const restored = useRef(false);
@@ -1778,11 +1820,14 @@ function useScrollMemory(key: string) {
       if (y > 0) scrollMemory.set(key, y);
     },
     scrollEventThrottle: 80,
-    onContentSizeChange: () => {
+    onContentSizeChange: (_width: number, height: number) => {
       if (restored.current) return;
-      restored.current = true;
       const saved = scrollMemory.get(key) ?? 0;
-      if (saved > 0) ref.current?.scrollTo({ y: saved, animated: false });
+      if (saved <= 0) { restored.current = true; return; }
+      // 한 조각씩 붙는 화면(`useStagedMount`)은 처음에 짧습니다. 기억한 자리까지 내용이 차야 되돌립니다.
+      if (height < saved) return;
+      restored.current = true;
+      ref.current?.scrollTo({ y: saved, animated: false });
     },
   };
 }
@@ -2355,6 +2400,8 @@ function HomeScreen({ difficulty, records, lastGame, favorites, onOpenGameList, 
         />
         <View style={styles.progressTrack}><View style={[styles.progressValue, { width: `${Math.round(missionDone / DAILY_MISSION_GOAL * 100)}%` }]} /></View>
       </View>
+      {/* 폰이 옛 화면을 들고 있는지 여기서 바로 봅니다. 올린 버전과 다르면 앱을 닫았다 여세요. */}
+      <Text style={styles.buildStamp}>World Casino {APP_VERSION}</Text>
     </Page>
   );
 }
@@ -2713,7 +2760,19 @@ function ScreenHeader({ title, onBack, onForfeit, atStake = 0, forfeitBody }: { 
         <Text style={styles.backButtonArrow}>‹</Text>
         <Text style={styles.backButtonLabel}>뒤로</Text>
       </Pressable>
-      <Text style={styles.detailHeaderTitle} numberOfLines={1}>{title}</Text>
+      {/*
+        ⚠️ 긴 제목은 끝이 `…`으로 잘렸습니다 — `리치 마작(Riichi Mahjo…` 같은 것이 375 폭에서 17곳(2026-11-27 점검).
+        괄호 속 영어 이름을 **둘째 줄에 작게** 내립니다. 머리줄 높이(48)는 그대로입니다.
+      */}
+      {(() => {
+        const split = title.match(/^(.*?)\(([^)]*)\)(.*)$/);
+        if (!split) return <Text style={styles.detailHeaderTitle} numberOfLines={1}>{title}</Text>;
+        const main = `${split[1]}${split[3]}`.replace(/\s+/g, ' ').trim();
+        return <View style={styles.detailHeaderTitleBox}>
+          <Text style={[styles.detailHeaderTitle, styles.detailHeaderTitleStacked]} numberOfLines={1}>{main}</Text>
+          <Text style={styles.detailHeaderSubtitle} numberOfLines={1}>{split[2]}</Text>
+        </View>;
+      })()}
       <View style={styles.backButtonSpacer} />
     </View>
   );
@@ -5644,7 +5703,8 @@ function PokerGameScreen({mode,players,level,coins,selectedBet,onBack,onPlaceBet
 
 function RiichiSetupScreen(props:{coins:number;difficulty:string;selectedBet:number;level:OpponentLevel;onBack:()=>void;onDifficultyChange:(v:string)=>void;onBetChange:(v:number)=>void;onStart:()=>void}) {
   const option=difficultyOptions.find((item)=>item.name===props.difficulty)??difficultyOptions[2];
-  return <View style={styles.detailScreen}><ScreenHeader title="리치 마작(Riichi Mahjong) 준비" onBack={props.onBack}/><ScrollView {...useScrollMemory('RiichiSetupScreen')} contentContainerStyle={styles.detailPage}><View style={styles.mahjongGuide}><Text style={styles.mahjongHeroTiles}>🀇 🀈 🀉　🀀 🀀</Text><Text style={styles.detailLead}>한 장을 뽑고 한 장을 버려 완성</Text><Text style={styles.slotRuleText}>기본 완성 모양은 같은 패 2장인 머리 하나와, 세 장으로 된 몸통 네 개입니다.</Text><Text style={styles.slotRuleText}>몸통은 같은 패 3장 또는 같은 종류의 연속 숫자 3장으로 만듭니다.</Text></View><RiichiBeginnerGuide/><MahjongGlossary/><MahjongLevelPicker level={props.level}/><Text style={styles.sectionTitle}>베팅 등급</Text><View style={styles.setupOptions}>{difficultyOptions.map((item)=><Pressable key={item.name} style={[styles.setupOption,props.difficulty===item.name&&styles.setupOptionActive]} onPress={()=>props.onDifficultyChange(item.name)}><Text style={[styles.setupOptionTitle,props.difficulty===item.name&&styles.setupOptionTitleActive]}>{betTierName(item.name)}</Text><Text style={styles.setupOptionRange}>{item.min.toLocaleString()}~{item.max.toLocaleString()} WC</Text></Pressable>)}</View><Text style={styles.sectionTitle}>참가 코인</Text><View style={styles.betGrid}>{option.bets.map((amount,index)=><BetOptionCoin key={amount} amount={amount} level={index+1} selected={props.selectedBet===amount} disabled={amount>props.coins} onPress={()=>props.onBetChange(amount)}/>)}</View><Pressable disabled={props.selectedBet>props.coins} style={[styles.primaryButton,styles.fullWidthButton,props.selectedBet>props.coins&&styles.disabledCard]} onPress={props.onStart}><Text style={styles.primaryButtonText}>설명을 읽었어요 · 동1국 시작</Text></Pressable></ScrollView></View>;
+  const stage=useStagedMount(5);
+  return <View style={styles.detailScreen}><ScreenHeader title="리치 마작(Riichi Mahjong) 준비" onBack={props.onBack}/><ScrollView {...useScrollMemory('RiichiSetupScreen')} contentContainerStyle={styles.detailPage}><View style={styles.mahjongGuide}><Text style={styles.mahjongHeroTiles}>🀇 🀈 🀉　🀀 🀀</Text><Text style={styles.detailLead}>한 장을 뽑고 한 장을 버려 완성</Text><Text style={styles.slotRuleText}>기본 완성 모양은 같은 패 2장인 머리 하나와, 세 장으로 된 몸통 네 개입니다.</Text><Text style={styles.slotRuleText}>몸통은 같은 패 3장 또는 같은 종류의 연속 숫자 3장으로 만듭니다.</Text></View>{stage>=1&&<RiichiBeginnerGuide/>}{stage>=2&&<RiichiYakuGuide/>}{stage>=3&&<MahjongTileBasics/>}{stage>=4&&<MahjongGlossary withBasics={false}/>}{stage>=5&&<><MahjongLevelPicker level={props.level}/><Text style={styles.sectionTitle}>베팅 등급</Text><View style={styles.setupOptions}>{difficultyOptions.map((item)=><Pressable key={item.name} style={[styles.setupOption,props.difficulty===item.name&&styles.setupOptionActive]} onPress={()=>props.onDifficultyChange(item.name)}><Text style={[styles.setupOptionTitle,props.difficulty===item.name&&styles.setupOptionTitleActive]}>{betTierName(item.name)}</Text><Text style={styles.setupOptionRange}>{item.min.toLocaleString()}~{item.max.toLocaleString()} WC</Text></Pressable>)}</View><Text style={styles.sectionTitle}>참가 코인</Text><View style={styles.betGrid}>{option.bets.map((amount,index)=><BetOptionCoin key={amount} amount={amount} level={index+1} selected={props.selectedBet===amount} disabled={amount>props.coins} onPress={()=>props.onBetChange(amount)}/>)}</View><Pressable disabled={props.selectedBet>props.coins} style={[styles.primaryButton,styles.fullWidthButton,props.selectedBet>props.coins&&styles.disabledCard]} onPress={props.onStart}><Text style={styles.primaryButtonText}>설명을 읽었어요 · 동1국 시작</Text></Pressable></>}</ScrollView></View>;
 }
 
 function RiichiBeginnerGuide(){
@@ -5657,7 +5717,7 @@ function RiichiBeginnerGuide(){
     <View style={styles.mahjongLesson}><Text style={styles.mahjongLessonNumber}>5</Text><View style={styles.mahjongLessonCopy}><Text style={styles.mahjongLessonTitle}>쯔모와 론</Text><Text style={styles.mahjongLessonText}><Text style={styles.mahjongStrong}>쯔모</Text>는 내가 뽑은 패로 완성하는 승리, <Text style={styles.mahjongStrong}>론</Text>은 다른 사람이 버린 패로 완성하는 승리입니다. 상대의 버림패로 완성되면 론 버튼이 나타납니다.</Text></View></View>
     <View style={styles.mahjongLesson}><Text style={styles.mahjongLessonNumber}>6</Text><View style={styles.mahjongLessonCopy}><Text style={styles.mahjongLessonTitle}>치·퐁·깡·리치는 무엇인가요?</Text><Text style={styles.mahjongLessonText}>치·퐁은 상대의 버림패를 가져와 몸통을 만드는 것, 깡은 같은 패 4장을 공개하는 것입니다. 치는 바로 왼쪽 상대의 패만 가져올 수 있지만 퐁·깡은 누구의 패든 가능합니다. 리치는 패를 공개하지 않은 텐파이 상태에서 1,000점을 맡기고 선언합니다. 선언 후에는 새로 뽑은 패만 그대로 버립니다.</Text></View></View>
     <View style={styles.mahjongCurrentRule}><Text style={styles.mahjongCurrentTitle}>현재 이 앱에서 먼저 연습하는 것</Text><Text style={styles.mahjongLessonText}>패 뽑기 → 필요 없는 패 버리기 → 몸통 4개와 머리 1개 만들기 → 쯔모 판정. 처음에는 점수보다 패 모양을 익히면 됩니다.</Text></View>
-  </View>:null}</View><RiichiYakuGuide/></>;
+  </View>:null}</View></>;
 }
 
 const beginnerRiichiYaku=[
@@ -5702,9 +5762,10 @@ const mahjongGlossary=[
   ['화료','패를 완성해 승리를 선언하는 것. 쯔모와 론이 화료 방법입니다.'],
 ] as const;
 
-function MahjongGlossary(){
+/** `withBasics`를 끄면 패 기초는 빼고 용어만 그립니다 — 준비 화면이 둘을 따로 한 조각씩 붙입니다(`useStagedMount`). */
+function MahjongGlossary({withBasics=true}:{withBasics?:boolean}={}){
   const [open,setOpen]=useState(true);
-  return <><MahjongTileBasics/><View style={styles.mahjongGlossary}><Pressable onPress={()=>setOpen((value)=>!value)} style={styles.mahjongGuideHeader}><View><Text style={styles.mahjongGuideEyebrow}>MAHJONG WORDS</Text><Text style={styles.mahjongGuideTitle}>처음 보는 마작 용어</Text></View><Text style={styles.mahjongGuideToggle}>{open?'접기 −':'보기 +'}</Text></Pressable>{open?<View style={styles.mahjongGlossaryGrid}>{mahjongGlossary.map(([term,detail])=><View key={term} style={styles.mahjongGlossaryRow}><Text style={styles.mahjongGlossaryTerm}>{term}</Text><Text style={styles.mahjongGlossaryDetail}>{detail}</Text></View>)}</View>:null}</View><MahjongModeComparison/></>;
+  return <>{withBasics&&<MahjongTileBasics/>}<View style={styles.mahjongGlossary}><Pressable onPress={()=>setOpen((value)=>!value)} style={styles.mahjongGuideHeader}><View><Text style={styles.mahjongGuideEyebrow}>MAHJONG WORDS</Text><Text style={styles.mahjongGuideTitle}>처음 보는 마작 용어</Text></View><Text style={styles.mahjongGuideToggle}>{open?'접기 −':'보기 +'}</Text></Pressable>{open?<View style={styles.mahjongGlossaryGrid}>{mahjongGlossary.map(([term,detail])=><View key={term} style={styles.mahjongGlossaryRow}><Text style={styles.mahjongGlossaryTerm}>{term}</Text><Text style={styles.mahjongGlossaryDetail}>{detail}</Text></View>)}</View>:null}</View><MahjongModeComparison/></>;
 }
 
 const mahjongModeComparison=[
@@ -5744,7 +5805,8 @@ const mahjongProfiles:Record<MahjongMode,{title:string;round:string;lead:string;
 
 function WorldMahjongSetupScreen(props:{mode:Exclude<MahjongMode,'riichi'>;coins:number;difficulty:string;selectedBet:number;level:OpponentLevel;onBack:()=>void;onDifficultyChange:(v:string)=>void;onBetChange:(v:number)=>void;onStart:()=>void}){
   const profile=mahjongProfiles[props.mode];const option=difficultyOptions.find((item)=>item.name===props.difficulty)??difficultyOptions[2];
-  return <View style={styles.detailScreen}><ScreenHeader title={`${profile.title} 준비`} onBack={props.onBack}/><ScrollView {...useScrollMemory('WorldMahjongSetupScreen')} contentContainerStyle={styles.detailPage}><View style={styles.mahjongGuide}><Text style={styles.mahjongHeroTiles}>{props.mode==='sichuan'?'🀇 🀈 🀉　🀙 🀚 🀛':'🀇 🀈 🀉　🀀 🀀'}</Text><Text style={styles.detailLead}>{profile.lead}</Text>{profile.rules.map((rule,index)=><Text key={index} style={styles.slotRuleText}>{index+1}. {rule}</Text>)}</View><View style={styles.mahjongCurrentRule}><Text style={styles.mahjongCurrentTitle}>처음 플레이하는 방법</Text><Text style={styles.mahjongLessonText}>밝게 올라온 패가 새로 뽑은 패입니다. 내 패 중 필요 없는 한 장을 누르면 컴퓨터 3명의 차례가 자동으로 진행됩니다. 완성 패가 되면 쯔모 버튼이 켜집니다.</Text><Text style={[styles.mahjongLessonText,{marginTop:6}]}>{profile.note}</Text></View><MahjongGlossary/><MahjongLevelPicker level={props.level}/><Text style={styles.sectionTitle}>베팅 등급</Text><View style={styles.setupOptions}>{difficultyOptions.map((item)=><Pressable key={item.name} style={[styles.setupOption,props.difficulty===item.name&&styles.setupOptionActive]} onPress={()=>props.onDifficultyChange(item.name)}><Text style={[styles.setupOptionTitle,props.difficulty===item.name&&styles.setupOptionTitleActive]}>{betTierName(item.name)}</Text><Text style={styles.setupOptionRange}>{item.min.toLocaleString()}~{item.max.toLocaleString()} WC</Text></Pressable>)}</View><Text style={styles.sectionTitle}>참가 코인</Text><View style={styles.betGrid}>{option.bets.map((amount,index)=><BetOptionCoin key={amount} amount={amount} level={index+1} selected={props.selectedBet===amount} disabled={amount>props.coins} onPress={()=>props.onBetChange(amount)}/>)}</View><Pressable disabled={props.selectedBet>props.coins} style={[styles.primaryButton,styles.fullWidthButton]} onPress={props.onStart}><Text style={styles.primaryButtonText}>{profile.title} 시작</Text></Pressable></ScrollView></View>;
+  const stage=useStagedMount(3);
+  return <View style={styles.detailScreen}><ScreenHeader title={`${profile.title} 준비`} onBack={props.onBack}/><ScrollView {...useScrollMemory('WorldMahjongSetupScreen')} contentContainerStyle={styles.detailPage}><View style={styles.mahjongGuide}><Text style={styles.mahjongHeroTiles}>{props.mode==='sichuan'?'🀇 🀈 🀉　🀙 🀚 🀛':'🀇 🀈 🀉　🀀 🀀'}</Text><Text style={styles.detailLead}>{profile.lead}</Text>{profile.rules.map((rule,index)=><Text key={index} style={styles.slotRuleText}>{index+1}. {rule}</Text>)}</View><View style={styles.mahjongCurrentRule}><Text style={styles.mahjongCurrentTitle}>처음 플레이하는 방법</Text><Text style={styles.mahjongLessonText}>밝게 올라온 패가 새로 뽑은 패입니다. 내 패 중 필요 없는 한 장을 누르면 컴퓨터 3명의 차례가 자동으로 진행됩니다. 완성 패가 되면 쯔모 버튼이 켜집니다.</Text><Text style={[styles.mahjongLessonText,{marginTop:6}]}>{profile.note}</Text></View>{stage>=1&&<MahjongTileBasics/>}{stage>=2&&<MahjongGlossary withBasics={false}/>}{stage>=3&&<><MahjongLevelPicker level={props.level}/><Text style={styles.sectionTitle}>베팅 등급</Text><View style={styles.setupOptions}>{difficultyOptions.map((item)=><Pressable key={item.name} style={[styles.setupOption,props.difficulty===item.name&&styles.setupOptionActive]} onPress={()=>props.onDifficultyChange(item.name)}><Text style={[styles.setupOptionTitle,props.difficulty===item.name&&styles.setupOptionTitleActive]}>{betTierName(item.name)}</Text><Text style={styles.setupOptionRange}>{item.min.toLocaleString()}~{item.max.toLocaleString()} WC</Text></Pressable>)}</View><Text style={styles.sectionTitle}>참가 코인</Text><View style={styles.betGrid}>{option.bets.map((amount,index)=><BetOptionCoin key={amount} amount={amount} level={index+1} selected={props.selectedBet===amount} disabled={amount>props.coins} onPress={()=>props.onBetChange(amount)}/>)}</View><Pressable disabled={props.selectedBet>props.coins} style={[styles.primaryButton,styles.fullWidthButton]} onPress={props.onStart}><Text style={styles.primaryButtonText}>{profile.title} 시작</Text></Pressable></>}</ScrollView></View>;
 }
 
 /**
@@ -9369,7 +9431,23 @@ function SettingsScreen(props: {
   pendingImport: { summary: string } | null;
   totalPlays: number;
 }) {
-  const [detail, setDetail] = useState<'accessibility' | null>(null);
+  const [detail, setDetail] = useState<'accessibility' | 'updates' | null>(null);
+
+  if (detail === 'updates') return (
+    <Page>
+      <View style={styles.analysisHeader}>
+        <Pressable accessibilityRole="button" accessibilityLabel="뒤로" style={styles.analysisBack} onPress={() => setDetail(null)}><Text style={styles.analysisBackText}>‹</Text></Pressable>
+        <Text style={styles.pageTitle}>업데이트 기록</Text>
+      </View>
+      {UPDATES.map((note) => (
+        <View key={note.version} style={[styles.panel, styles.updateNote]}>
+          <View style={styles.updateNoteHead}><Text style={styles.rowTitle}>{note.version}</Text><Text style={styles.smallText}>{note.date}</Text></View>
+          {note.changes.map((change) => <Text key={change} style={styles.updateNoteLine}>· {change}</Text>)}
+        </View>
+      ))}
+      <Text style={styles.buildStamp}>지금 버전 {APP_VERSION} · 화면 판번호 {buildStamp}</Text>
+    </Page>
+  );
 
   if (detail === 'accessibility') return (
     <Page>
@@ -9465,10 +9543,12 @@ function SettingsScreen(props: {
         <View style={styles.separator} />
         <ToggleRow icon="≈" title="진동" value={props.vibration} onValueChange={props.setVibration} />
         <View style={styles.separator} />
+        <Pressable accessibilityRole="button" onPress={() => setDetail('updates')}><Row icon="↻" title="업데이트 기록" subtitle={`${UPDATES[0].date} · ${UPDATES[0].changes[0]}`} value={`${APP_VERSION}  ›`} /></Pressable>
+        <View style={styles.separator} />
         <Pressable accessibilityRole="button" onPress={() => setDetail('accessibility')}><Row icon="◐" title="접근성" subtitle={accessibilitySummary(props.accessibility)} value="설정  ›" /></Pressable>
       </View>
       <Text style={styles.disclaimerBlock}>이 앱의 WC는 게임 전용 가상 코인이며 실제 현금으로 구매하거나 환전할 수 없습니다.</Text>
-      <Text style={styles.buildStamp}>화면 판번호 {buildStamp}</Text>
+      <Text style={styles.buildStamp}>버전 {APP_VERSION} · 화면 판번호 {buildStamp}</Text>
     </Page>
   );
 }
@@ -9698,7 +9778,8 @@ const styles = StyleSheet.create({
   payoutTextCompact: { fontSize: 10 },
   payoutDim: { opacity: 0.55 },
   /** 손패 정렬 버튼. 손패 제목 줄 오른쪽에 붙는 작은 알약입니다. */
-  handSortButton: { minHeight: 30, justifyContent: 'center', paddingHorizontal: 11, borderRadius: 15, borderWidth: 1, borderColor: colors.goldDeep, backgroundColor: 'rgba(0,0,0,0.3)' },
+  // 누르는 자리 44. 위아래를 7씩 당겨 줄 높이는 예전(30) 그대로입니다.
+  handSortButton: { minHeight: 44, marginVertical: -7, justifyContent: 'center', paddingHorizontal: 11, borderRadius: 15, borderWidth: 1, borderColor: colors.goldDeep, backgroundColor: 'rgba(0,0,0,0.3)' },
   handSortText: { color: colors.goldLight, fontSize: 12, fontWeight: '800' },
   /** 손패 제목과 정렬 버튼을 한 줄에 놓습니다. */
   handSortRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginTop: 12, marginBottom: 6 },
@@ -9707,8 +9788,12 @@ const styles = StyleSheet.create({
   detailScreen: { flex: 1, backgroundColor: colors.bg },
   detailHeader: { height: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: colors.border },
   detailHeaderTitle: { color: colors.text, fontSize: 15, fontWeight: '800', flex: 1, textAlign: 'center', marginHorizontal: 6 },
+  detailHeaderTitleBox: { flex: 1, alignItems: 'center', justifyContent: 'center', marginHorizontal: 6 },
+  detailHeaderTitleStacked: { flex: 0, marginHorizontal: 0, lineHeight: 19 },
+  detailHeaderSubtitle: { color: colors.muted, fontSize: 10, fontWeight: '700', lineHeight: 13, textAlign: 'center' },
   // 밀어서 뒤로 가기를 쓰지 않으므로, 뒤로 버튼은 손가락으로 누르기 쉽게 크고 뚜렷하게 둡니다.
-  backButton: { minWidth: 88, height: 40, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2, paddingHorizontal: 12, borderRadius: 14, backgroundColor: colors.panel2, borderWidth: 1, borderColor: colors.border },
+  // 누르는 자리는 44 이상(출시 전 점검 · 2026-11-28). 머리줄이 48이라 자리는 그대로입니다.
+  backButton: { minWidth: 88, height: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 2, paddingHorizontal: 12, borderRadius: 14, backgroundColor: colors.panel2, borderWidth: 1, borderColor: colors.border },
   backButtonPressed: { backgroundColor: '#232B39', borderColor: colors.gold },
   backButtonSpacer: { minWidth: 84, height: 48 },
   backButtonArrow: { color: colors.goldLight, fontSize: 28, lineHeight: 30, fontWeight: '400', marginTop: -2 },
@@ -9888,7 +9973,8 @@ const styles = StyleSheet.create({
   fixedActionArea: { width: '100%', height: 160, justifyContent: 'flex-start' },
   gameActionsTight: { marginTop: 10 },
   gameActionButtonTight: { minHeight: 56 },
-  stakeButtonTight: { minHeight: 42, marginTop: 8 },
+  // 누르는 자리 44(출시 전 점검). 위 여백을 2 줄여 블랙잭 판 높이는 그대로입니다.
+  stakeButtonTight: { minHeight: 44, marginTop: 6 },
   /**
    * 블랙잭 전용 결과 칸. **판을 538까지 키운 대신 이 칸이 그만큼 작아져야 합니다.**
    * 여기 글자를 키우면 아래 안내 한 줄이 화면 밖으로 밀립니다. 재고 나서 고치세요.
@@ -10576,7 +10662,7 @@ const styles = StyleSheet.create({
   mahjongYakuHintRow: { paddingVertical: 6, borderTopWidth: 1, borderTopColor: '#35435A' },
   mahjongYakuHintName: { color: '#9FE0BE', fontSize: 10, fontWeight: '900', marginBottom: 2 },
   mahjongYakuHintReason: { color: '#E1E7F0', fontSize: 9, lineHeight: 14 },
-  mahjongPlayHelpToggle: { marginTop: 2, paddingVertical: 8, paddingHorizontal: 11, borderRadius: 9, backgroundColor: '#18243A', alignItems: 'center' },
+  mahjongPlayHelpToggle: { marginTop: 2, minHeight: 44, justifyContent: 'center', paddingVertical: 8, paddingHorizontal: 11, borderRadius: 9, backgroundColor: '#18243A', alignItems: 'center' },
   mahjongPlayHelpToggleText: { color: '#BFD6FF', fontSize: 10, fontWeight: '900' },
   mahjongPlayHelp: { marginTop: 7, padding: 10, borderRadius: 12, backgroundColor: '#142735', borderWidth: 1, borderColor: '#557A92' },
   mahjongPlayHelpTitle: { color: '#FFE080', fontSize: 12, fontWeight: '900', marginBottom: 5 },
@@ -11223,7 +11309,8 @@ const styles = StyleSheet.create({
   baccaratOddsGuide: { flexDirection: 'row', justifyContent: 'space-between', gap: 5, marginTop: 13 },
   baccaratOddsGuideText: { flex: 1, paddingVertical: 8, textAlign: 'center', overflow: 'hidden', borderRadius: 9, color: colors.text, backgroundColor: '#24313A', fontSize: 9, fontWeight: '800' },
   baccaratStatusActions: { alignItems: 'flex-end', gap: 7 },
-  rulesButton: { paddingHorizontal: 11, paddingVertical: 6, borderRadius: 11, backgroundColor: '#18303A', borderWidth: 1, borderColor: '#54717B' },
+  // 누르는 자리 44. 위아래를 7씩 당겨 줄 높이는 예전(30) 그대로입니다.
+  rulesButton: { paddingHorizontal: 11, paddingVertical: 13, marginVertical: -7, borderRadius: 11, backgroundColor: '#18303A', borderWidth: 1, borderColor: '#54717B' },
   rulesButtonText: { color: colors.text, fontSize: 11, fontWeight: '800' },
   baccaratScreen: { flex: 1, backgroundColor: colors.bg },
   baccaratPage: { padding: 18, paddingBottom: 44 },
@@ -11271,7 +11358,8 @@ const styles = StyleSheet.create({
   baccaratSpotName: { color: '#E8F3EC', fontSize: 11, fontWeight: '900' },
   baccaratSpotOdds: { color: '#8FBFA8', fontSize: 9, fontWeight: '800' },
   betChipRow: { flexDirection: 'row', gap: 6, justifyContent: 'center', marginTop: 8 },
-  betChipButton: { flex: 1, minHeight: 40, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: '#132A25', borderWidth: 1, borderColor: '#2E594C' },
+  // 44로 키우고 위아래를 2씩 당겨 **판 높이는 그대로** 둡니다(바카라 · 비디오 포커 판이 빠듯합니다).
+  betChipButton: { flex: 1, minHeight: 44, marginVertical: -2, alignItems: 'center', justifyContent: 'center', borderRadius: 10, backgroundColor: '#132A25', borderWidth: 1, borderColor: '#2E594C' },
   betChipActive: { borderColor: colors.gold, backgroundColor: '#2A3518' },
   betChipText: { color: '#E8F3EC', fontSize: 12, fontWeight: '900' },
   baccaratTable: { marginTop: 20, padding: 16, borderRadius: 70, backgroundColor: '#0A3A36', borderWidth: 3, borderColor: '#B88A30' },
@@ -11352,7 +11440,8 @@ const styles = StyleSheet.create({
   rouletteInsideHintWaiting: { color: '#8FD3FF', fontWeight: '900' },
   rouletteTable: { gap: 5 },
   rouletteTableRow: { flexDirection: 'row', gap: 5 },
-  rouletteTableCell: { flex: 1, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 7, borderWidth: 1, borderColor: '#59616A' },
+  // 누르는 자리 44(출시 전 점검). 36이었습니다.
+  rouletteTableCell: { flex: 1, height: 44, alignItems: 'center', justifyContent: 'center', borderRadius: 7, borderWidth: 1, borderColor: '#59616A' },
   // 첫 숫자를 잡은 뒤 **두 번째로 누를 수 있는 칸**. 금색(건 자리)과 헷갈리지 않게 하늘색입니다.
   rouletteCellTarget: { borderColor: '#8FD3FF', borderWidth: 3 },
   rouletteCellAnchor: { borderColor: '#FFFFFF', borderWidth: 3 },
@@ -11597,6 +11686,9 @@ const styles = StyleSheet.create({
   difficultyActiveText: { color: '#171107' },
   helperText: { color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 10 },
   buildStamp: { color: '#4A5364', fontSize: 10, textAlign: 'center', marginTop: 10 },
+  updateNote: { marginTop: 12, paddingVertical: 12, paddingHorizontal: 14, gap: 4 },
+  updateNoteHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'baseline', marginBottom: 4 },
+  updateNoteLine: { color: colors.text, fontSize: 13, lineHeight: 19 },
   disclaimerBlock: { color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 22, padding: 14, borderRadius: 12, backgroundColor: '#0D1119' },
   tabBar: { height: 52, flexDirection: 'row', alignItems: 'stretch', borderTopWidth: 1, borderTopColor: colors.border, backgroundColor: '#1B1019' },
   // 누르는 자리가 막대를 꽉 채웁니다. 남는 자리를 두면 누를 곳은 좁은데 막대만 두꺼워집니다.

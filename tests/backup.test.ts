@@ -88,3 +88,21 @@ test('누적 판수가 없으면 기록 수로 채운다', () => {
 test('파일 이름에 날짜가 들어간다', () => {
   assert.equal(backupFileName('2026-08-22T01:00:00.000Z'), 'world-casino-2026-08-22.json');
 });
+
+test('즐겨찾기와 마지막 게임도 담고 다시 읽는다', () => {
+  const text = JSON.stringify(buildBackup({
+    coins: 1, totalPlays: 0, difficulty: '보통', records: [], savedAt: '2026-11-28T01:00:00.000Z',
+    favorites: ['크랩스', '룰렛'], lastGame: '크랩스',
+  }));
+  const check = checkBackup(text);
+  assert.equal(check.ok, true);
+  if (!check.ok) return;
+  assert.deepEqual(check.data.favorites, ['크랩스', '룰렛']);
+  assert.equal(check.data.lastGame, '크랩스');
+});
+
+test('즐겨찾기가 없는 옛 백업(1판)도 읽는다', () => {
+  const check = checkBackup(JSON.stringify({ format: BACKUP_FORMAT, version: 1, coins: 5, records: [] }));
+  assert.equal(check.ok, true);
+  if (check.ok) assert.equal(check.data.favorites, undefined);
+});

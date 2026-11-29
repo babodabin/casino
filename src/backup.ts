@@ -6,7 +6,8 @@
  */
 
 export const BACKUP_FORMAT = 'world-casino-backup';
-export const BACKUP_VERSION = 1;
+// 2(2026-11-28): 즐겨찾기 · 마지막에 고른 게임을 더 담습니다. 1로 만든 파일도 그대로 읽습니다.
+export const BACKUP_VERSION = 2;
 
 export type BackupRecord = {
   id: string;
@@ -28,6 +29,8 @@ export type BackupData = {
   difficulty: string;
   records: BackupRecord[];
   preferences?: unknown;
+  favorites?: string[];
+  lastGame?: string;
 };
 
 /** 검사 결과. 실패하면 왜 실패했는지 사람이 읽을 문장으로 돌려줍니다. */
@@ -93,6 +96,8 @@ export function checkBackup(text: string): BackupCheck {
     difficulty: typeof parsed.difficulty === 'string' ? parsed.difficulty : '보통',
     records: records.slice(0, 100),
     preferences: isObject(parsed.preferences) ? parsed.preferences : undefined,
+    favorites: Array.isArray(parsed.favorites) ? parsed.favorites.filter((item): item is string => typeof item === 'string') : undefined,
+    lastGame: typeof parsed.lastGame === 'string' && parsed.lastGame ? parsed.lastGame : undefined,
   };
 
   const parts = [
@@ -108,6 +113,7 @@ export function checkBackup(text: string): BackupCheck {
 export function buildBackup(input: {
   coins: number; totalPlays: number; difficulty: string;
   records: BackupRecord[]; preferences?: unknown; savedAt: string;
+  favorites?: string[]; lastGame?: string;
 }): BackupData {
   return {
     format: BACKUP_FORMAT,
@@ -118,6 +124,8 @@ export function buildBackup(input: {
     difficulty: input.difficulty,
     records: input.records,
     preferences: input.preferences,
+    favorites: input.favorites,
+    lastGame: input.lastGame,
   };
 }
 
