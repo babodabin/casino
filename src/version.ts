@@ -4,12 +4,22 @@
 // 이 값이 화면(홈 · 설정)에 보이고, 오프라인 캐시 이름(`public/sw.js?v=버전`)도 이것을 따라갑니다.
 // 버전을 안 올리면 폰의 캐시가 옛 파일을 오래 들고 있을 수 있습니다.
 
-export const APP_VERSION = 'v1.0.0';
+export const APP_VERSION = 'v1.0.1';
 
 export type UpdateNote = { version: string; date: string; changes: string[] };
 
 /** 새 것이 위입니다. 그 전 이야기는 저장소의 `TODO.md` "지금까지 한 것"에 있습니다. */
 export const UPDATES: UpdateNote[] = [
+  {
+    version: 'v1.0.1',
+    date: '2026-12-24',
+    changes: [
+      '잘 안 보이던 글자를 고쳤습니다(설정의 고른 베팅 등급 · 블랙잭 히트 · 아래 탭 · 첫 화면)',
+      '빅투 · 차이니즈 포커에서 카드가 깔릴 때 화면이 흔들리던 것을 고쳤습니다',
+      '화면이 넘어갈 때 폭이 넓어질 수 있던 것을 막았습니다',
+      '앞으로는 새 버전이 올라오면 다음에 열 때 바로 보입니다(전에는 10분까지 걸렸습니다)',
+    ],
+  },
   {
     version: 'v1.0.0',
     date: '2026-11-29',

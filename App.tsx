@@ -3753,12 +3753,16 @@ function ChinesePokerGameScreen({players,coins,selectedBet,onBack,onPlaceBet,onS
           두 줄로 나눈 뒤 **줄에 나란히 들어가는 크기**로 내려갑니다 — 겹치는 것보다 낫습니다.
         */}
         {/* ⚠️ **판(펠트)은 하나**입니다. 줄만 둘로 나눕니다 — 판을 둘로 나누면 테가 두 겹 보여 지저분합니다. */}
-        <View style={styles.chineseHandRow}>{(()=>{const half=Math.ceil(remaining.length/2);
-          const lines=[remaining.slice(0,half),remaining.slice(half)];
+        <View style={styles.chineseHandRow}>{(()=>{
+          // 깔리는 동안에는 아직 안 온 카드 자리를 비워 둡니다(빅투와 같습니다).
+          const waiting=deal.dealing?Math.max(0,13-assigned.size-remaining.length):0;
+          const cells:(Card|null)[]=[...remaining,...Array<null>(waiting).fill(null)];
+          const half=Math.ceil(cells.length/2);
+          const lines=[cells.slice(0,half),cells.slice(half)];
           // 두 줄 모두 같은 크기여야 합니다. 긴 줄에 맞춥니다.
           const handSize=openRowSize(Math.max(1,...lines.map(line=>line.length)),handRoom,rowSize);
           return lines.map((row,rowIndex)=>row.length===0?null:
-            <View key={rowIndex} style={[styles.chineseHandLine,rowIndex?styles.chineseHandLineSecond:null]}>{row.map((card)=>
+            <View key={rowIndex} style={[styles.chineseHandLine,rowIndex?styles.chineseHandLineSecond:null]}>{row.map((card,index)=>!card?<View key={`wait-${index}`} style={cardSizeBox[handSize]}/>:
               <Pressable key={card.id} onPress={()=>place(card.id)}><PlayingCard card={card} size={handSize}/></Pressable>
             )}</View>);
         })()}</View>
@@ -4123,7 +4127,8 @@ function BigTwoGameScreen({players,level,coins,selectedBet,onBack,onPlaceBet,onS
         <View style={styles.cardRow}>{state.current?state.current.cards.map(card=><PlayingCard key={card.id} card={card} size="small"/>):<Text style={styles.slotRuleText}>새로 시작하는 차례입니다</Text>}</View>
       </View>
 
-      {state.log.length>0&&<View style={styles.bigTwoLog}>{state.log.slice(-3).map((line,index)=><Text key={index} style={styles.bigTwoLogLine}>{line}</Text>)}</View>}
+      {/* 세 줄 자리를 처음부터 비워 둡니다. 줄이 늘 때마다 내 패가 밀리면 고르던 카드를 잘못 누릅니다. */}
+      <View style={styles.bigTwoLog}>{state.log.slice(-3).map((line,index)=><Text key={index} numberOfLines={1} style={styles.bigTwoLogLine}>{line}</Text>)}</View>
 
       {/*
         ⚠️ 손패는 **판 하나 안에서 가로 두 줄**입니다. 열세 장을 한 줄에 넣으면 크기를 줄이거나
@@ -4138,12 +4143,16 @@ function BigTwoGameScreen({players,level,coins,selectedBet,onBack,onPlaceBet,onS
         <HandSortButton sort={handSort} onPress={()=>setHandSort(nextHandSort(handSort))}/>
       </View>
       <View style={styles.chineseHandRow}>
-        {(()=>{const shown=sortHand(myHand.slice(0,deal.countFor(0)),handSort);const half=Math.ceil(shown.length/2);
-          const lines=[shown.slice(0,half),shown.slice(half)];
+        {(()=>{const shown=sortHand(myHand.slice(0,deal.countFor(0)),handSort);
+          // 깔리는 동안에는 아직 안 온 카드 자리를 비워 둡니다. 안 그러면 한 장 올 때마다 크기와 줄 수가
+          // 바뀌어 아래 버튼이 화면 밖까지 밀려났다 돌아옵니다.
+          const cells:(Card|null)[]=dealing?[...shown,...Array<null>(Math.max(0,myHand.length-shown.length)).fill(null)]:shown;
+          const half=Math.ceil(cells.length/2);
+          const lines=[cells.slice(0,half),cells.slice(half)];
           // 두 줄 모두 같은 크기여야 합니다. **겹치지 않고** 들어가는 크기로 내려갑니다.
           const handSize=openRowSize(Math.max(1,...lines.map(line=>line.length)),330,'mid',3);
           return lines.map((row,rowIndex)=>row.length===0?null:
-            <View key={rowIndex} style={styles.bigTwoHandLine}>{row.map((card)=>
+            <View key={rowIndex} style={styles.bigTwoHandLine}>{row.map((card,index)=>!card?<View key={`wait-${index}`} style={cardSizeBox[handSize]}/>:
               <Pressable key={card.id} disabled={!myTurn} onPress={()=>toggle(card.id)}><PlayingCard card={card} size={handSize} emphasis={picked.includes(card.id)?'picked':undefined}/></Pressable>)}
             </View>);
         })()}
@@ -7900,7 +7909,7 @@ function BlackjackGameScreen(props: {
         {myTurn && (
           <View>
             <View style={[styles.gameActions, styles.gameActionsTight]}>
-            <Pressable style={[styles.gameActionButton, styles.gameActionButtonTight, styles.hitButton]} onPress={hit}><Text style={styles.gameActionText}>히트</Text><Text style={styles.gameActionSubtext}>카드 받기</Text></Pressable>
+            <Pressable style={[styles.gameActionButton, styles.gameActionButtonTight, styles.hitButton]} onPress={hit}><Text style={[styles.gameActionText, styles.hitButtonText]}>히트</Text><Text style={[styles.gameActionSubtext, styles.hitButtonSubtext]}>카드 받기</Text></Pressable>
             <Pressable style={[styles.gameActionButton, styles.gameActionButtonTight, styles.standButton]} onPress={stand}><Text style={styles.gameActionText}>스탠드</Text><Text style={styles.gameActionSubtext}>멈추기</Text></Pressable>
             </View>
             {/* 둘 다 될 때는 **한 줄에 나란히** 놓습니다. 위아래로 쌓으면 버튼 칸이 넘쳐 판을 밀어냅니다. */}
@@ -9636,7 +9645,9 @@ const feltLook = {
 } as const;
 
 const styles = StyleSheet.create({
-  app: { flex: 1, backgroundColor: colors.bg },
+  // ⚠️ `overflow: 'hidden'`을 빼지 마세요. 화면을 옆에서 밀어 넣는 동안(ScreenSlide) 넘친 만큼
+  // 안드로이드 크롬이 화면 폭을 375 → 531~663으로 넓혀 버리고, 그 뒤로 전부 작게 보입니다.
+  app: { flex: 1, backgroundColor: colors.bg, overflow: 'hidden' },
   // 위 가운데에서 번지는 금빛. 배경 없는 납작한 상자에 큰 그림자만 줘서 부드럽게 퍼집니다.
   roomLight: { position: 'absolute', top: 0, alignSelf: 'center', width: 260, height: 6, borderRadius: 6, shadowColor: '#FFC978', shadowOpacity: 0.55, shadowRadius: 150, shadowOffset: { width: 0, height: 70 } },
   // 안쪽으로 파고드는 검은 그림자 한 겹. 구석이 살짝 가라앉습니다.
@@ -9655,7 +9666,7 @@ const styles = StyleSheet.create({
   splashSubtitle: { color: '#C4B994', fontSize: 13, marginTop: 6 },
   splashBottom: { zIndex: 2, width: '100%', alignItems: 'center', paddingHorizontal: 22, paddingBottom: 24, paddingTop: 70, backgroundColor: 'rgba(4, 3, 7, 0.28)' },
   splashEnterButton: { width: '88%', minHeight: 66, borderRadius: 18, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(184, 135, 39, 0.96)', borderWidth: 2, borderColor: '#FFE39A', shadowColor: '#E1AD3F', shadowOpacity: 0.8, shadowRadius: 14, elevation: 8 },
-  splashEnterButtonTop: { color: '#4A2D08', fontSize: 11, fontWeight: '900', letterSpacing: 2 },
+  splashEnterButtonTop: { color: '#241401', fontSize: 11, fontWeight: '900', letterSpacing: 2 },
   splashEnterButtonText: { color: '#170F05', fontSize: 18, fontWeight: '900', marginTop: 2 },
   splashDisclaimer: { color: '#E4DCC7', fontSize: 10, marginTop: 12, textShadowColor: '#000', textShadowRadius: 4 },
   doors: { flexDirection: 'row', height: 330, width: '86%', marginVertical: 34, borderWidth: 2, borderColor: colors.gold, borderRadius: 140, borderBottomLeftRadius: 12, borderBottomRightRadius: 12, overflow: 'hidden', backgroundColor: '#19140C' },
@@ -10299,8 +10310,8 @@ const styles = StyleSheet.create({
   bigTwoSeatCount: { color: '#FFFFFF', fontSize: 17, fontWeight: '900', fontVariant: ['tabular-nums'] },
   bigTwoTable: { width: '100%', gap: 8, padding: 12, borderRadius: 14, backgroundColor: 'rgba(16,22,34,0.72)', borderWidth: 1, borderColor: '#3B2839' },
   bigTwoTableLabel: { color: colors.gold, fontSize: 13, fontWeight: '800' },
-  bigTwoLog: { width: '100%', gap: 2, paddingHorizontal: 2 },
-  bigTwoLogLine: { color: '#A08FA0', fontSize: 12, fontWeight: '600' },
+  bigTwoLog: { width: '100%', minHeight: 52, gap: 2, paddingHorizontal: 2 },
+  bigTwoLogLine: { color: '#A08FA0', fontSize: 12, lineHeight: 16, fontWeight: '600' },
   // 투전은 종이패를 방바닥이나 돗자리에서 하지, 초록 펠트 테이블에서 하지 않습니다.
   tujeonRow: { width: '100%', flexDirection: 'row', gap: 7, flexWrap: 'wrap', alignItems: 'center' },
   // 투전목은 길고 좁은 종이패라 서양 카드보다 홀쭉하게 그립니다.
@@ -10771,6 +10782,9 @@ const styles = StyleSheet.create({
   gameActions: { flexDirection: 'row', gap: 10, marginTop: 24 },
   gameActionButton: { flex: 1, minHeight: 68, alignItems: 'center', justifyContent: 'center', borderRadius: 16 },
   hitButton: { backgroundColor: colors.gold },
+  // 금색 바탕에는 밝은 글자가 안 읽힙니다(2.3:1). 다른 금색 버튼처럼 어두운 글자를 씁니다.
+  hitButtonText: { color: '#171107' },
+  hitButtonSubtext: { color: '#3A2A0E' },
   standButton: { backgroundColor: '#1B304E', borderWidth: 1, borderColor: '#46658F' },
   doubleButton: { marginTop: 10, minHeight: 58, alignItems: 'center', justifyContent: 'center', borderRadius: 16, borderWidth: 1, borderColor: colors.gold, backgroundColor: '#182B24' },
   splitButton: { marginTop: 10, minHeight: 58, alignItems: 'center', justifyContent: 'center', borderRadius: 16, borderWidth: 1, borderColor: '#7AA6D8', backgroundColor: '#17283D' },
@@ -11382,7 +11396,7 @@ const styles = StyleSheet.create({
   baccaratOdds: { color: '#D0D5DA', fontSize: 10, marginTop: 4 },
   refillButton: { padding: 18, borderRadius: 17, backgroundColor: '#19382E', borderWidth: 1, borderColor: colors.gold },
   refillButtonTitle: { color: colors.goldLight, fontSize: 16, fontWeight: '900' },
-  refillButtonText: { color: colors.muted, fontSize: 11, marginTop: 5 },
+  refillButtonText: { color: '#B8A9B7', fontSize: 11, marginTop: 5 },
   // ⚠️ 좌우 여백을 10으로 줄여 **휠에 그만큼을 줍니다.** 375 화면에서 350짜리 휠이 들어갑니다.
   roulettePage: { paddingHorizontal: 10, paddingTop: 18, paddingBottom: 44 },
   rouletteStatusRow: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
@@ -11683,7 +11697,8 @@ const styles = StyleSheet.create({
   // 설정의 등급 고르기도 같은 결로 맞춥니다(전에는 금색으로 꽉 채워 튀었습니다).
   difficultyActive: { backgroundColor: 'rgba(201,151,31,0.14)', borderColor: colors.gold, borderTopColor: colors.goldLight, shadowColor: '#FFD35F', shadowOpacity: 0.45, shadowRadius: 10 },
   difficultyText: { color: colors.muted, fontSize: 10, fontWeight: '800' },
-  difficultyActiveText: { color: '#171107' },
+  // 고른 등급의 바탕은 아주 옅은 금(0.14)이라 어둡습니다. 글자는 밝은 금이어야 읽힙니다.
+  difficultyActiveText: { color: colors.goldLight },
   helperText: { color: colors.muted, fontSize: 12, lineHeight: 18, marginTop: 10 },
   buildStamp: { color: '#4A5364', fontSize: 10, textAlign: 'center', marginTop: 10 },
   updateNote: { marginTop: 12, paddingVertical: 12, paddingHorizontal: 14, gap: 4 },
@@ -11699,7 +11714,7 @@ const styles = StyleSheet.create({
   tabCrownActive: { backgroundColor: colors.gold, borderColor: colors.goldLight },
   tabCrownIcon: { color: colors.goldLight, fontSize: 25, lineHeight: 30 },
   tabCrownIconActive: { color: '#2A1A2E' },
-  tabLabel: { color: '#707988', fontSize: 12, fontWeight: '700' },
+  tabLabel: { color: '#7E8796', fontSize: 12, fontWeight: '700' },
   tabSelected: { color: colors.gold },
   loadingCover: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg },
 });

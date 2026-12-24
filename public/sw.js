@@ -42,7 +42,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
       try {
-        const fresh = await fetch(request);
+        // GitHub Pages는 첫 화면을 10분 동안 다시 묻지 말라고 합니다. 그대로 두면 새로 올려도 10분은 옛 화면이 나옵니다.
+        // `no-cache`는 열 때마다 바뀌었는지 물어봅니다(안 바뀌었으면 다시 받지 않습니다).
+        const fresh = await fetch(request, { cache: 'no-cache' });
         if (fresh.ok) cache.put('./', fresh.clone());
         return fresh;
       } catch {
